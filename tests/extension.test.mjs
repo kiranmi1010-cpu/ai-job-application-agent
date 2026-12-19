@@ -130,6 +130,14 @@ assert.ok(!d.getElementById('terms').checked, 'terms box untouched');
 assert.equal(filled, 7);
 assert.deepEqual([...w.__jobpilotMissing()], [], 'nothing required left empty');
 
+// A page-level sort dropdown outside any form is not a question.
+const w2 = page('<button aria-haspopup="listbox" aria-label="Sort by">Most relevant</button><form><label for="q">Your age?</label><input id="q"></form>');
+assert.ok(!w2.__jobpilotQuestions().some((q) => /Sort/.test(q.question)));
+// With a popup form open, the page's own pagination "Next" is ignored.
+const w3 = page('<button>Next</button><div role="dialog" aria-modal="true"><label for="e">Email</label><input id="e" type="email"><button>Next</button></div>');
+w3.eval(read('launcher.js'));
+assert.ok(w3.__jobpilotNextButton()?.closest('[role=dialog]'), 'presses the popup\'s Next');
+
 // 4. The launcher would press Next, never Submit or Apply.
 function launcherOn(html, url) {
   const lw = page(html, url);

@@ -475,12 +475,16 @@ function listQuestions() {
     out.push({ id, ...q });
   };
 
-  const fields = Array.from(document.querySelectorAll(`input, textarea, select, ${COMBO}, [contenteditable="true"][role="textbox"]`)).filter(
+  // With a popup form open (LinkedIn Easy Apply), only read the popup, not the page's own filters behind it.
+  const scope = document.querySelector('[role="dialog"][aria-modal="true"], dialog[open]') || document;
+  const fields = Array.from(scope.querySelectorAll(`input, textarea, select, ${COMBO}, [contenteditable="true"][role="textbox"]`)).filter(
     (f) => !f.disabled && !f.closest('.chatbot_Drawer, #jobpilot-root') && shown(f)
   );
   for (const field of fields) {
     if (done.has(field)) continue;
     const combo = field.matches(COMBO) && !(field instanceof HTMLSelectElement);
+    // A dropdown outside any form is page furniture (sort, filters), not a question.
+    if (combo && !field.closest('form, [role="dialog"], dialog, [data-automation-id], [class*="application" i]')) continue;
     const editable = isEditable(field);
     const type = combo ? 'combobox'
       : editable || field instanceof HTMLTextAreaElement ? 'textarea'

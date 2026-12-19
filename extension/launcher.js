@@ -377,7 +377,8 @@ if (window.top === window && window.__jobpilotLauncher !== '2.0.0') {
   const text = (el) => (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
   function nextButton() {
     if (/naukri\.com$/.test(location.hostname)) return null; // Naukri flags scripted clicks
-    const buttons = Array.from(document.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"]'))
+    const scope = document.querySelector('[role="dialog"][aria-modal="true"], dialog[open]') || document;
+    const buttons = Array.from(scope.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"]'))
       .filter((b) => isShown(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !b.closest('#jobpilot-root'));
     const label = (b) => text(b).replace(/\s*(to next step|›|>|→)$/i, '');
     const next = buttons.filter((b) => NEXT_TEXT.test(label(b)) && !SEND_TEXT.test(label(b)));
