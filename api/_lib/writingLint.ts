@@ -1,7 +1,7 @@
 // Deterministic checks on AI-written text. The model is told the rules; this
 // catches the times it ignores them, so the editor pass can fix them by name.
 
-import { findSlop } from './slopList';
+import { findSlop } from './slopList.js';
 
 const BANNED: Array<[RegExp, string]> = [
   [/\bi am (?:truly |very |deeply )?passionate about\b/i, '"I am passionate about"'],
