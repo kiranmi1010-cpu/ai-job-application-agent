@@ -105,6 +105,12 @@
       </div>
 
       <div class="card">
+        <p class="job-title" style="font-size:13px">Search for me</p>
+        <p class="job-meta">Searches Naukri, LinkedIn and Indeed with your roles, city, experience, pay and freshness, opens and reads the best jobs, and tells you which to apply to.</p>
+        <button class="primary" id="searchBtn" style="width:100%;margin-top:8px">Search all three portals for me</button>
+      </div>
+
+      <div class="card">
         <div class="row" style="align-items:center">
           <div style="flex:1">
             <p class="job-title" style="font-size:13px">Jobs on this page</p>
@@ -126,6 +132,8 @@
           <button class="ghost" id="autoClear">Clear waiting jobs</button>
         </div>
         <details style="margin-top:8px"><summary class="job-meta">Applied and skipped</summary><div id="autoLog" class="ranked"></div></details>
+        <button class="ghost" id="repliesBtn" style="width:100%;margin-top:8px">Check Gmail for replies (Composio)</button>
+        <div id="replies" class="ranked"></div>
       </div>
 
       <div class="card">
@@ -183,6 +191,10 @@
           <div><label for="expectedCtc">Expected CTC (lakhs per year, number only)</label><input id="expectedCtc" placeholder="10" /></div>
           <div><label for="minPay">Minimum pay you'll accept (LPA)</label><input id="minPay" placeholder="9" /></div>
           <div><label for="notice">Notice period / joining</label><input id="notice" placeholder="Immediate" /></div>
+          <div><label for="expYears">Years of experience (for search filters)</label><input id="expYears" placeholder="1" /></div>
+          <div><label for="postedDays">Search jobs posted in the last N days</label><input id="postedDays" placeholder="15" /></div>
+          <div><label for="composioKey">Composio API key (only to read Gmail replies; stays on this laptop)</label><input id="composioKey" type="password" placeholder="Paste your key here" /></div>
+          <div><label for="composioUser">Composio user id (the one you connected Gmail under)</label><input id="composioUser" placeholder="default" /></div>
           <div><label for="geminiKey">Gemini API key (free from aistudio.google.com; JP uses it to write answers)</label><input id="geminiKey" type="password" placeholder="Paste your key here" /></div>
           <div><label><input type="checkbox" id="autoChat" style="width:auto" checked /> Auto-fill Naukri recruiter questions (you still click Save)</label></div>
           <div><label for="portfolio">Portfolio / website</label><input id="portfolio" /></div>
@@ -194,6 +206,7 @@
           <label class="toggle"><input type="checkbox" id="autoPop" checked /> Pop up automatically when I open a job</label>
           <label class="toggle"><input type="checkbox" id="autoFit" checked /> Run an AI fit check on every job I open</label>
           <label class="toggle"><input type="checkbox" id="autoFill" checked /> Fill application forms automatically (I still press Apply)</label>
+          <label class="toggle"><input type="checkbox" id="autoNext" checked /> Press Next between form steps for me (never Apply or Submit)</label>
           <button class="ghost" id="saveProfileBtn">Save details</button>
         </div>
       </details>

@@ -55,6 +55,14 @@ const ui = {
   autoFit: el('autoFit'),
   aiFit: el('aiFit'),
   autoFill: el('autoFill'),
+  autoNext: el('autoNext'),
+  expYears: el('expYears'),
+  postedDays: el('postedDays'),
+  composioKey: el('composioKey'),
+  composioUser: el('composioUser'),
+  search: el('searchBtn'),
+  repliesBtn: el('repliesBtn'),
+  replies: el('replies'),
   queueBtn: el('queueBtn'),
   autoInfo: el('autoInfo'),
   autoStart: el('autoStart'),
@@ -508,10 +516,16 @@ async function loadProfile() {
   ui.autoPop.checked = launcher.autoPop !== false;
   ui.autoFit.checked = launcher.autoFit !== false;
   ui.autoFill.checked = launcher.autoFill !== false;
+  ui.autoNext.checked = launcher.autoNext !== false;
   ui.currentCtc.value = profile.currentCtc || '';
   ui.expectedCtc.value = profile.expectedCtc || '';
   ui.notice.value = profile.notice || '';
   ui.minPay.value = profile.minPay || '';
+  ui.expYears.value = profile.expYears || '';
+  ui.postedDays.value = profile.postedDays || '';
+  const { composioKey = '', composioUser = '' } = await chrome.storage.local.get(['composioKey', 'composioUser']);
+  ui.composioKey.value = composioKey;
+  ui.composioUser.value = composioUser;
   ui.autoChat.checked = profile.autoChat !== false;
   const { geminiKey = '' } = await chrome.storage.local.get('geminiKey');
   ui.geminiKey.value = geminiKey;
@@ -535,6 +549,8 @@ async function saveProfile() {
     expectedCtc: ui.expectedCtc.value.trim(),
     notice: ui.notice.value.trim(),
     minPay: ui.minPay.value.trim(),
+    expYears: ui.expYears.value.trim(),
+    postedDays: ui.postedDays.value.trim(),
     autoChat: ui.autoChat.checked,
     voice: ui.voice.value.trim(),
     languages: ui.languages.value.trim(),
@@ -543,7 +559,9 @@ async function saveProfile() {
     await chrome.storage.local.set({
       profile,
       geminiKey: ui.geminiKey.value.trim(),
-      launcher: { autoPop: ui.autoPop.checked, autoFit: ui.autoFit.checked, autoFill: ui.autoFill.checked },
+      composioKey: ui.composioKey.value.trim(),
+      composioUser: ui.composioUser.value.trim(),
+      launcher: { autoPop: ui.autoPop.checked, autoFit: ui.autoFit.checked, autoFill: ui.autoFill.checked, autoNext: ui.autoNext.checked },
     });
   } catch (error) {
     ui.saveProfile.textContent = 'Could not save: ' + (error?.message || error);
@@ -577,11 +595,13 @@ function renderDeep(state) {
   if (!state) return;
   // A run cut off by an extension reload or Chrome stopping the background
   // worker leaves an old "reading" state behind: treat it as stopped.
-  if (['reading', 'judging'].includes(state.status) && !(state.at > Date.now() - 90000)) {
+  if (['searching', 'reading', 'judging'].includes(state.status) && !(state.at > Date.now() - 90000)) {
     state = { status: 'error', error: 'the last check was interrupted. Press Deep check again.', results: [] };
     ui.deep.disabled = false;
   }
-  if (state.status === 'reading') {
+  if (state.status === 'searching') {
+    ui.deepOut.innerHTML = `<span class="muted">Searching ${state.done + 1} of ${state.total} (Naukri, LinkedIn and Indeed, in background tabs)…</span>`;
+  } else if (state.status === 'reading') {
     ui.deepOut.innerHTML = `<span class="muted">Reading job ${state.done + 1} of ${state.total} (opening each one in the background)…</span>`;
   } else if (state.status === 'judging') {
     ui.deepOut.innerHTML = '<span class="muted">Checking experience, pay and fit…</span>';
@@ -624,6 +644,31 @@ chrome.storage.local.get('deepCheck').then(({ deepCheck }) => {
   if (deepCheck && !['done', 'error'].includes(deepCheck.status) && deepCheck.at > Date.now() - 90000) ui.deep.disabled = true;
 });
 ui.deep.addEventListener('click', deepCheckPage);
+ui.search.addEventListener('click', async () => {
+  ui.deep.disabled = true;
+  await saveProfile();
+  await chrome.runtime.sendMessage({ type: 'SEARCH_JOBS' });
+  renderDeep({ status: 'searching', done: 0, total: 1 });
+  setStatus('Searching… you can keep using Chrome. Results show here in a few minutes.', 'ok');
+});
+
+function renderReplies(state) {
+  if (!state) return;
+  const col = { interview: '#059669', rejected: '#94a3b8', update: '#6d28d9' };
+  const label = { interview: 'Next step', rejected: 'No', update: 'Mail' };
+  ui.replies.innerHTML = state.list.map((r) => `<div class="rjob"><span class="score" style="background:${col[r.kind]}">${label[r.kind]}</span>
+      <span><b>${esc(r.job ? r.job.company + ': ' + r.job.title : r.from)}</b><small>${esc(r.subject)}</small></span></div>`).join('')
+    || '<span class="muted">No replies in the last 3 weeks.</span>';
+}
+chrome.storage.local.get('replies').then(({ replies }) => renderReplies(replies));
+ui.repliesBtn.addEventListener('click', async () => {
+  ui.repliesBtn.disabled = true;
+  ui.replies.innerHTML = '<span class="muted">Reading Gmail through Composio…</span>';
+  const r = await chrome.runtime.sendMessage({ type: 'CHECK_REPLIES' }).catch((e) => ({ ok: false, error: e?.message }));
+  ui.repliesBtn.disabled = false;
+  if (r?.ok) renderReplies({ list: r.replies });
+  else ui.replies.innerHTML = `<span class="muted">Could not check: ${esc(r?.error)}</span>`;
+});
 
 // --- Autopilot queue and tracker ------------------------------------------------
 async function renderQueue() {

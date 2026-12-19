@@ -9,10 +9,10 @@
 // Everything lives in a closed shadow root so the site's CSS cannot break it and
 // the site's scripts cannot read it.
 
-if (window.top === window && window.__jobpilotLauncher !== '1.9.2') {
-  window.__jobpilotLauncher = '1.9.2';
+if (window.top === window && window.__jobpilotLauncher !== '2.0.0') {
+  window.__jobpilotLauncher = '2.0.0';
 
-  const DEFAULTS = { autoPop: true, autoFit: true, autoFill: true };
+  const DEFAULTS = { autoPop: true, autoFit: true, autoFill: true, autoNext: true };
   const host = document.createElement('div');
   host.id = 'jobpilot-launcher-host';
   host.style.cssText = 'all: initial; position: fixed; z-index: 2147483646; right: 0; bottom: 0; width: 0; height: 0;';
@@ -283,7 +283,7 @@ if (window.top === window && window.__jobpilotLauncher !== '1.9.2') {
 
   // --- Autopilot -------------------------------------------------------------
   // Fills every application form it sees (each step of a multi-step form too),
-  // never presses a button. When the site says the application went through,
+  // presses only Next between steps (never Apply or Submit). When the site says the application went through,
   // the job is marked applied and the next queued job opens.
   const auto = $('.auto');
   const ATS_FRAME = /greenhouse|lever\.co|myworkday|ashbyhq|smartrecruiters|workable|icims|zohorecruit|keka|darwinbox|freshteam|successfactors|taleo/i;
@@ -351,13 +351,16 @@ if (window.top === window && window.__jobpilotLauncher !== '1.9.2') {
           r.answered && `${r.answered} answer(s)`,
           r.letter && 'cover letter',
         ].filter(Boolean);
-        const needs = (r.needs || []).slice(0, 3).map((q) => `<br>• ${esc(q)}`).join('');
+        const open = [...new Set([...(r.missing || []), ...(r.needs || [])])];
+        const needs = open.slice(0, 4).map((q) => `<br>• ${esc(q)}`).join('');
+        const next = !open.length && (await settings()).autoNext ? nextButton() : null;
         autoSet(
           (parts.length ? `<b>Filled:</b> ${parts.join(', ')}.` : 'Nothing new to fill on this step.') +
             (needs ? `<br><b>Needs you:</b>${needs}` : '') +
-            '<br>Check it, then press <b>Next / Apply / Submit</b> yourself.',
+            (next ? `<br>Pressing <b>${esc(text(next))}</b> in 2 seconds…` : '<br>Check it, then press <b>Apply / Submit</b> yourself.'),
           !needs
         );
+        if (next) setTimeout(() => next.isConnected && !next.disabled && next.click(), 2000);
       }
     } catch (error) {
       autoSet('Extension was updated: refresh this page (F5).');
@@ -366,6 +369,21 @@ if (window.top === window && window.__jobpilotLauncher !== '1.9.2') {
       filling = false;
     }
   }
+
+  // Only buttons that move to the next step. Anything that sends the
+  // application (Apply, Submit, Send, Finish) is always left to you.
+  const NEXT_TEXT = /^(next|continue|review|review (your )?application|save (and|&) continue|next step)$/i;
+  const SEND_TEXT = /submit|apply|send|finish|done|confirm/i;
+  const text = (el) => (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+  function nextButton() {
+    if (/naukri\.com$/.test(location.hostname)) return null; // Naukri flags scripted clicks
+    const buttons = Array.from(document.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"]'))
+      .filter((b) => isShown(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !b.closest('#jobpilot-root'));
+    const label = (b) => text(b).replace(/\s*(to next step|›|>|→)$/i, '');
+    const next = buttons.filter((b) => NEXT_TEXT.test(label(b)) && !SEND_TEXT.test(label(b)));
+    return next.length === 1 ? next[0] : null; // two candidates: not sure which, so leave it
+  }
+  window.__jobpilotNextButton = nextButton; // lets the tests check what it would press
 
   async function goNext(status) {
     clearTimeout(nextTimer);

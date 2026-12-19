@@ -19,13 +19,35 @@ fills the form. You press submit — nothing is submitted for you.
 - **Company careers pages:** Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Workable, Freshteam, Keka, Darwinbox, Zoho Recruit (forms embedded in an iframe included).
 - **Any other site:** click the icon and it injects itself into that tab.
 
+## New in 2.0: works the way Claude did it for you
+
+- **Search for me:** one button searches Naukri, LinkedIn and Indeed with your roles, city,
+  years of experience, pay band and "posted in the last N days" (set them in Your details),
+  opens and reads the best jobs, and marks each Apply, Maybe or Skip with the reason.
+  No Gemini key needed in the extension: the JobPilot server does the checking.
+- **Fills every kind of field:** dropdowns that are not real `<select>`s (react-select on
+  Greenhouse, Workday's buttons, LinkedIn's city typeahead), styled Yes/No buttons whose real
+  input is hidden, rich-text boxes, and number boxes ("1.5 years" becomes 1.5).
+- **Pay, notice period and city come from your details**, never from the AI, on every site
+  (Naukri chat included). "Expected CTC in INR" gets the full amount, "in lakhs" the number.
+- **Presses Next for you** between the steps of a multi-step form, only when nothing required is
+  empty and only a button that says Next, Continue or Review. Never Apply, Submit or Send, and never
+  on Naukri. Turn it off under Your details.
+- **Tells you what is left:** required questions it could not answer are listed in the JP card.
+- **Gmail replies via Composio (optional, free):** "Check Gmail for replies" reads the last three
+  weeks of mail about your applications and marks interview invites and rejections. It only ever
+  calls Composio's read-only `GMAIL_FETCH_EMAILS`, and the key stays in this browser.
+- Consent and terms boxes are never ticked.
+
+Self-check on copies of real forms: `npm i --no-save jsdom && node tests/extension.test.mjs`.
+
 ## Autopilot (new in 1.9): JP fills, you press Apply
 
 1. Open a job search on LinkedIn or Naukri, open the JP panel, press **Find my best jobs**,
    then **Deep check the top jobs** (reads up to 20 listings).
 2. Press **Queue the good ones and start autopilot**. JP opens the first job.
 3. Press **Apply / Easy Apply**. JP fills each step as it appears: your details, resume,
-   screening questions and the cover letter. It never presses Next, Apply or Submit.
+   screening questions and the cover letter. It presses Next between steps (you can turn that off), never Apply or Submit.
 4. When the site says the application went through, JP marks it applied and opens the
    next job 5 seconds later. **Skip** moves on without applying.
 
@@ -63,7 +85,7 @@ with an AI fit check (score, verdict, why). The score also shows on the button.
 
 ## What it deliberately does not do
 
-- No automatic submitting, clicking or form submission.
+- No automatic submitting: Apply, Submit and Send are always yours. The only button JP presses is Next/Continue between form steps.
 - No background scraping of pages you did not open.
 - No storing of credentials; only the profile details you type, in `chrome.storage.local`.
 

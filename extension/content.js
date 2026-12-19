@@ -1,7 +1,7 @@
 // Re-run when the extension was updated: an older copy left in the tab must
 // not stop the new version from loading.
-if (window.__jobpilotAssist !== '1.9.2') {
-window.__jobpilotAssist = '1.9.2';
+if (window.__jobpilotAssist !== '2.0.0') {
+window.__jobpilotAssist = '2.0.0';
 // JobPilot Assist — content script.
 //
 // Reads the posting you are looking at (schema.org JobPosting when the page
@@ -378,7 +378,7 @@ function fillApplication(profile) {
   const fields = Array.from(document.querySelectorAll('input, textarea')).filter((field) => {
     const type = (field.getAttribute('type') || 'text').toLowerCase();
     const fillable = field instanceof HTMLTextAreaElement || ['text', 'email', 'tel', 'url', ''].includes(type);
-    return fillable && !field.disabled && !field.readOnly && field.offsetParent !== null;
+    return fillable && !field.disabled && !field.readOnly && field.offsetParent !== null && field.getAttribute('role') !== 'combobox';
   });
 
   const { first, last } = splitName(profile.name);
@@ -425,13 +425,15 @@ function fillApplication(profile) {
 
 // --- screening questions ------------------------------------------------------
 //
-// Collects the questions on an application form (Indeed Smart Apply, Workday,
-// Greenhouse, ...) so the popup can draft answers, then writes the answers back.
+// Collects every question on an application form, the way a person reads it:
+// plain inputs, selects, radio and checkbox groups (also the styled ones whose
+// real input is hidden), custom dropdowns (react-select, Workday, LinkedIn
+// typeaheads) and rich-text boxes. Then writes the answers back.
 
 function questionText(field) {
   const own = labelText(field);
   if (own && own.length > 3) return own;
-  const group = field.closest('fieldset, [role="radiogroup"], [role="group"], .ia-Questions-item, [class*="question" i], .form-group, li');
+  const group = field.closest('fieldset, [role="radiogroup"], [role="group"], .ia-Questions-item, [class*="question" i], .form-group, [data-automation-id*="formField" i], li');
   if (group) {
     const lab = group.querySelector('legend, label, [class*="label" i], [id*="label" i], h3, h4, p, span');
     if (lab && text(lab).length > 3) return text(lab);
@@ -439,85 +441,179 @@ function questionText(field) {
   return field.getAttribute('aria-label') || field.placeholder || field.name || '';
 }
 
-const CONTACT = /\b(first name|last name|full name|your name|e-?mail|phone|mobile|city|postal|zip|address|password|captcha)\b/i;
+// Styled radios and checkboxes hide the real input; the label is what shows.
+function shown(field) {
+  if (visible(field)) return true;
+  const label = field.id && document.querySelector(`label[for="${CSS.escape(field.id)}"]`);
+  return visible(label || field.closest('label') || field.parentElement);
+}
+
+const CONTACT = /\b(first name|last name|full name|your name|e-?mail|phone|mobile|postal|zip|address|password|captcha)\b/i;
+const PLACEHOLDER = /^(select|choose|--|please select|search)/i;
+
+const isEditable = (f) =>
+  !(f instanceof HTMLInputElement) && !(f instanceof HTMLTextAreaElement) && (f.isContentEditable || f.matches('[contenteditable="true"], [contenteditable=""]'));
+
+const isRequired = (field, question) =>
+  field.required || field.getAttribute('aria-required') === 'true' || /\*\s*$|\(required\)/i.test(question);
+
+// A custom dropdown: a combobox input/div or a button that opens a listbox.
+const COMBO = '[role="combobox"], button[aria-haspopup="listbox"], [aria-haspopup="listbox"][tabindex]';
+
+function comboValue(el) {
+  const raw = el instanceof HTMLInputElement ? el.value : text(el);
+  return PLACEHOLDER.test(raw) ? '' : raw;
+}
 
 function listQuestions() {
   const out = [];
   const done = new Set();
   let n = 0;
-  const fields = Array.from(document.querySelectorAll('input, textarea, select')).filter((f) => visible(f) && !f.disabled);
+  const add = (els, q) => {
+    const id = 'q' + n++;
+    els.forEach((m) => m.setAttribute('data-jobpilot-q', id));
+    out.push({ id, ...q });
+  };
+
+  const fields = Array.from(document.querySelectorAll(`input, textarea, select, ${COMBO}, [contenteditable="true"][role="textbox"]`)).filter(
+    (f) => !f.disabled && !f.closest('.chatbot_Drawer, #jobpilot-root') && shown(f)
+  );
   for (const field of fields) {
-    const type = field instanceof HTMLTextAreaElement ? 'textarea'
+    if (done.has(field)) continue;
+    const combo = field.matches(COMBO) && !(field instanceof HTMLSelectElement);
+    const editable = isEditable(field);
+    const type = combo ? 'combobox'
+      : editable || field instanceof HTMLTextAreaElement ? 'textarea'
       : field instanceof HTMLSelectElement ? 'select'
       : (field.getAttribute('type') || 'text').toLowerCase();
     if (['hidden', 'submit', 'button', 'file', 'password', 'search', 'image', 'reset'].includes(type)) continue;
 
     if (type === 'radio' || type === 'checkbox') {
-      const groupKey = field.name || (field.closest('fieldset, [role="radiogroup"]') || {}).id || '';
-      if (!groupKey || done.has(groupKey)) continue;
-      done.add(groupKey);
-      const members = Array.from(document.querySelectorAll(`input[name="${CSS.escape(field.name)}"]`));
-      const group = field.closest('fieldset, [role="radiogroup"], [role="group"]') || field.parentElement?.parentElement;
+      const box = field.closest('fieldset, [role="radiogroup"], [role="group"]');
+      const members = field.name
+        ? Array.from(document.querySelectorAll(`input[name="${CSS.escape(field.name)}"]`))
+        : box ? Array.from(box.querySelectorAll(`input[type="${type}"]`)) : [field];
+      members.forEach((m) => done.add(m));
+      const group = box || field.parentElement?.parentElement;
       const legend = group && group.querySelector('legend, [class*="label" i], h3, h4, p, span');
       const question = text(legend) || questionText(field);
+      // A lone consent/terms box is yours to tick, never ours.
+      if (members.length === 1 && /agree|terms|consent|privacy|certify|declare|confirm/i.test(question + labelText(field))) continue;
       const options = members.map((m) => labelText(m) || m.value).filter(Boolean);
-      const id = 'q' + n++;
-      members.forEach((m) => m.setAttribute('data-jobpilot-q', id));
       const picked = members.filter((m) => m.checked).map((m) => labelText(m) || m.value);
-      out.push({ id, question, type, options, current: picked.join('|') });
+      add(members, { question, type, options, current: picked.join('|'), required: members.some((m) => isRequired(m, question)) });
       continue;
     }
 
     const question = questionText(field);
-    if (!question || CONTACT.test(question)) continue;
+    // Contact details are filled from your profile; a location typeahead still needs picking.
+    if (!question || (CONTACT.test(question) && type !== 'combobox')) continue;
     // A cover-letter box gets a full letter, not a one-line answer.
     if (type === 'textarea' && /cover\s*letter|coverletter|cover_letter/i.test(question + ' ' + describe(field))) continue;
-    const id = 'q' + n++;
-    field.setAttribute('data-jobpilot-q', id);
-    out.push({
-      id,
-      question: question.slice(0, 400),
-      type: type === 'number' ? 'number' : type,
-      options: type === 'select' ? Array.from(field.options).map((o) => o.text.trim()).filter((t) => t && !/^select|^choose|^--/i.test(t)) : [],
-      current: field.value || '',
-    });
+    let options = [];
+    if (type === 'select') options = Array.from(field.options).map((o) => o.text.trim()).filter((t) => t && !PLACEHOLDER.test(t));
+    if (combo) {
+      const list = document.getElementById(field.getAttribute('aria-controls') || field.getAttribute('aria-owns') || '');
+      options = list ? Array.from(list.querySelectorAll('[role="option"]')).map(text).filter(Boolean).slice(0, 30) : [];
+    }
+    const current = combo ? comboValue(field) : editable ? text(field) : field.value || '';
+    add([field], { question: question.slice(0, 400), type: type === 'number' ? 'number' : type, options, current, required: isRequired(field, question) });
   }
   return out;
 }
 
-function answerQuestions(answers) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Real mouse sequence: react-select listens to mousedown, Workday to click.
+function press(el) {
+  for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+    el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window }));
+  }
+}
+
+function bestOption(options, answer) {
+  const want = String(answer).trim().toLowerCase();
+  const label = (o) => text(o).toLowerCase();
+  return options.find((o) => label(o) === want)
+    || options.find((o) => label(o).startsWith(want))
+    || options.find((o) => label(o).includes(want))
+    || options.find((o) => label(o) && want.includes(label(o)));
+}
+
+// Open a custom dropdown, type to filter when it takes text, click the best option.
+async function chooseOption(el, answer) {
+  el.focus();
+  press(el);
+  if (el instanceof HTMLInputElement) setValue(el, String(answer));
+  for (let i = 0; i < 8; i++) {
+    await sleep(250);
+    const list = document.getElementById(el.getAttribute('aria-controls') || el.getAttribute('aria-owns') || '');
+    const options = Array.from((list || document).querySelectorAll('[role="option"]')).filter(visible);
+    const pick = options.length && bestOption(options, answer);
+    if (pick) {
+      press(pick);
+      return true;
+    }
+  }
+  el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  return false;
+}
+
+async function answerQuestions(answers) {
   let filled = 0;
   for (const { id, answer } of answers || []) {
-    if (!answer) continue;
+    if (answer === undefined || answer === null || answer === '') continue;
     const els = Array.from(document.querySelectorAll(`[data-jobpilot-q="${id}"]`));
     if (!els.length) continue;
     const first = els[0];
     const type = (first.getAttribute('type') || '').toLowerCase();
-    if (type === 'radio' || type === 'checkbox') {
-      const wanted = String(answer).split('|').map((a) => a.trim().toLowerCase()).filter(Boolean);
-      for (const el of els) {
-        const label = (labelText(el) || el.value).trim().toLowerCase();
-        const want = wanted.some((w) => label === w || label.startsWith(w) || w.startsWith(label));
-        if (want && !el.checked) {
-          el.click();
+    try {
+      if (type === 'radio' || type === 'checkbox') {
+        const wanted = String(answer).split('|').map((a) => a.trim().toLowerCase()).filter(Boolean);
+        for (const el of els) {
+          const label = (labelText(el) || el.value).trim().toLowerCase();
+          const want = wanted.some((w) => label === w || label.startsWith(w) || w.startsWith(label));
+          if (want && !el.checked) {
+            el.click();
+            filled++;
+          }
+        }
+      } else if (first instanceof HTMLSelectElement) {
+        const opt = bestOption(Array.from(first.options).filter((o) => !PLACEHOLDER.test(o.text.trim())), answer);
+        if (opt) {
+          first.value = opt.value;
+          first.dispatchEvent(new Event('input', { bubbles: true }));
+          first.dispatchEvent(new Event('change', { bubbles: true }));
           filled++;
         }
-      }
-      continue;
-    }
-    if (first instanceof HTMLSelectElement) {
-      const opt = Array.from(first.options).find((o) => o.text.trim().toLowerCase() === String(answer).trim().toLowerCase())
-        || Array.from(first.options).find((o) => o.text.toLowerCase().includes(String(answer).toLowerCase()));
-      if (opt) {
-        first.value = opt.value;
-        first.dispatchEvent(new Event('change', { bubbles: true }));
+      } else if (first.matches(COMBO)) {
+        if (await chooseOption(first, answer)) filled++;
+      } else if (isEditable(first)) {
+        first.focus();
+        let typed = false;
+        try {
+          document.execCommand('selectAll', false, null);
+          typed = document.execCommand('insertText', false, String(answer));
+        } catch {}
+        if (!typed) {
+          first.textContent = String(answer);
+          first.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        }
         filled++;
+      } else {
+        const value = type === 'number' ? (String(answer).match(/\d+(\.\d+)?/) || [''])[0] : String(answer);
+        if (setValue(first, value)) filled++;
       }
-      continue;
+    } catch {
+      /* one odd field must not stop the rest */
     }
-    if (setValue(first, String(answer))) filled++;
   }
   return filled;
+}
+
+// Required questions still empty after filling: these are what you must answer.
+function missingRequired() {
+  return listQuestions().filter((q) => q.required && !String(q.current || '').trim()).map((q) => q.question);
 }
 
 
@@ -537,20 +633,6 @@ function nkTrim(answer) {
   a = a.slice(0, NK_MAX);
   const cut = Math.max(a.lastIndexOf('. '), a.lastIndexOf('; '));
   return (cut > 60 ? a.slice(0, cut + 1) : a.replace(/\s+\S*$/, '')).trim();
-}
-
-function nkNumber(v) {
-  const m = String(v || '').match(/\d+(\.\d+)?/);
-  return m ? m[0] : '';
-}
-
-// Answers that should come straight from your saved details, not the AI.
-function nkQuick(question, profile) {
-  const q = question.toLowerCase();
-  if (/current\s*(ctc|salary|package)/.test(q) && profile.currentCtc) return nkNumber(profile.currentCtc);
-  if (/expected\s*(ctc|salary|package)/.test(q) && profile.expectedCtc) return nkNumber(profile.expectedCtc);
-  if (/notice\s*period|join(ing)?\b|how soon|start date/.test(q) && profile.notice) return profile.notice;
-  return '';
 }
 
 function nkBadge(msg, tone) {
@@ -596,8 +678,8 @@ async function nkHandle() {
   try {
     if (!nkJob) nkJob = extractJob();
     const options = nkOptions(drawer);
-    let answer = nkQuick(question, profile);
-    if (!answer) {
+    let answer = '';
+    {
       nkBadge('drafting an answer…', 'wait');
       const res = await chrome.runtime.sendMessage({
         type: 'ANSWER_QUESTIONS',
@@ -674,6 +756,7 @@ window.__jobpilotNeedsCover = () =>
     (t) => visible(t) && !t.disabled && !t.value.trim() && hits(describe(t), FIELD_HINTS.cover)
   );
 window.__jobpilotAnswer = answerQuestions;
+window.__jobpilotMissing = missingRequired;
 
 // Lets the popup fill every frame (embedded Greenhouse/Lever forms live in iframes).
 window.__jobpilotFill = fillApplication;

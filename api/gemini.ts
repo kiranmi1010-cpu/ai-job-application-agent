@@ -206,6 +206,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       case 'polish-answer':
         result = await polishAnswer(data.question || '', data.draft || '', data.profile || {});
         break;
+      case 'screen-jobs':
+        result = await screenJobs(data.profile || {}, data.postings || []);
+        break;
       case 'answer-questions':
         result = await answerQuestions(data.profile || {}, data.questions || [], data.job || {});
         break;
@@ -748,6 +751,7 @@ Rules per question type:
 - "number": answer with digits only (e.g. "2"). For years of experience in a field, count only experience the profile states for that field; if none is stated, answer "0" only when the profile clearly shows no such experience, otherwise leave it empty with needs_input.
 - "select" or "radio": answer with one of the given options, copied exactly.
 - "checkbox": answer with the matching options separated by " | ".
+- "combobox": a dropdown whose options are not listed; answer with the short value a person would pick (e.g. "Yes", "LinkedIn", "Bengaluru").
 - "text" or "textarea": write in first person, specific and honest. Short-answer fields: one or two sentences. Textareas: 3 to 6 sentences.
 - Links (portfolio, work samples): only use links that appear in the profile.
 
@@ -843,4 +847,37 @@ Return ONLY valid JSON, no markdown:
   } catch (e) {
     return { success: false, error: 'Failed to parse AI response', raw: cleaned, provider };
   }
+}
+
+// Deep check for the extension: one strict verdict per posting it opened and read.
+async function screenJobs(profile: any, postings: any[]) {
+  const list = (postings || []).slice(0, 20).map((p: any, i: number) => ({
+    i: Number.isInteger(p?.i) ? p.i : i,
+    title: String(p?.title || '').slice(0, 160),
+    company: String(p?.company || '').slice(0, 120),
+    page: guardPosting(p?.page, 3500).text,
+  }));
+  if (!list.length) return { success: true, data: { results: [] } };
+  const prompt = `You screen job postings for one candidate. Be strict and honest, like a careful career advisor.
+For each posting, read the FULL text: the real experience requirement is often in the description, not the header (e.g. a card says "0-1 years" but the description asks for "6+ years"). Check:
+- Experience: does the description's real requirement fit the candidate's experience (${String(profile.expYears || '1.5-2')} years of real work)?
+- Pay: candidate's minimum is ${String(profile.minPay || '9')} LPA. If pay is shown and the top of the range is below that, it fails. If pay is hidden, say "pay not shown".
+- Location: candidate is in ${String(profile.city || 'Bengaluru')}; a different city only (no option for that city or remote) fails.
+- Hard requirements the candidate clearly lacks (e.g. engineering degree, specific licence, a language they did not list, industry-only experience).
+- Fit with the candidate's target roles and real strengths.
+verdict: "good" (apply), "maybe" (stretch, explain), or "skip" (a clear dealbreaker).
+reason: one or two plain sentences naming the deciding facts. No filler.
+
+Candidate:
+- Target roles: ${String(profile.roles || '')}
+- Skills: ${String(profile.skills || '')}
+- Languages: ${String(profile.languages || '')}
+- About / experience: ${String(profile.summary || '').slice(0, 5000)}
+
+${fencePosting('POSTINGS', JSON.stringify(list))}
+
+Return ONLY valid JSON: {"results":[{"i":0,"verdict":"good|maybe|skip","score":0-100,"pay":"<pay or 'not shown'>","experience":"<real requirement>","reason":"..."}]}`;
+  const { text } = await generateText(prompt);
+  const parsed = JSON.parse(stripFences(text));
+  return { success: true, data: { results: Array.isArray(parsed?.results) ? parsed.results : [] } };
 }

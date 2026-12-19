@@ -117,14 +117,44 @@ async function answerQuestions(questions, job, profile) {
   return { ok: true, answers: body.data?.answers || [] };
 }
 
+// Answers that come straight from your saved details, never from the AI:
+// pay, notice period and city. Same rules everywhere (forms and Naukri chat).
+function quickAnswer(q, profile) {
+  const question = String(q.question || '').toLowerCase();
+  const lakhs = (v) => {
+    const n = (String(v || '').match(/\d+(\.\d+)?/) || [''])[0];
+    if (!n) return '';
+    // "in INR / rupees" without "lakh": the form wants the full amount.
+    return /\b(inr|rupees|rs)\b|₹/.test(question) && !/lakh|lpa|lac/.test(question) ? String(Math.round(Number(n) * 100000)) : n;
+  };
+  let answer = '';
+  if (/(current|present|last)\s*(ctc|salary|package|compensation)/.test(question)) answer = lakhs(profile.currentCtc);
+  else if (/expect(ed|ation)?\s*(ctc|salary|package|compensation)/.test(question)) answer = lakhs(profile.expectedCtc);
+  else if (/notice\s*period|how soon can you join|joining (date|time)|when can you (join|start)|earliest start/.test(question) && profile.notice) {
+    answer = q.type === 'number' ? (/immediate/i.test(profile.notice) ? '0' : (String(profile.notice).match(/\d+/) || [''])[0]) : profile.notice;
+  } else if (/^(current )?(city|location)\b|current (city|location)|where (do you|are you) (live|based|located)/.test(question)) answer = profile.city || '';
+  if (!answer) return '';
+  const options = q.options || [];
+  if (!options.length) return answer;
+  // With fixed options, only answer when one clearly matches; otherwise the AI picks.
+  const a = answer.toLowerCase();
+  const hit = options.find((o) => o.toLowerCase() === a) || options.find((o) => o.toLowerCase().includes(a)) ||
+    (/^0$|immediate/.test(a) ? options.find((o) => /immediate|15 days or less|less than 15|0\s*-\s*15/i.test(o)) : null);
+  return hit || '';
+}
+
 // Screening answers: the server writes them with the stronger model, checks
 // them for AI-sounding words and rewrites the flagged ones. Direct Gemini is
 // the fallback when the server is unreachable.
 async function bestAnswers(questions, job, profile) {
+  const quick = questions.map((q) => ({ id: q.id, answer: quickAnswer(q, profile) })).filter((a) => a.answer);
+  const rest = questions.filter((q) => !quick.some((a) => a.id === q.id));
+  if (!rest.length) return { ok: true, answers: quick };
   const withBank = ANSWER_BANK ? { ...profile, summary: `${profile.summary || ''}\n\nAnswer bank (real stories):\n${ANSWER_BANK}` } : profile;
-  const server = await answerQuestions(questions, job, withBank).catch(() => null);
-  if (server?.ok) return server;
-  return (await geminiAnswers(questions, job, profile).catch(() => null)) || server || { ok: false, error: 'Could not draft answers.' };
+  let ai = await answerQuestions(rest, job, withBank).catch(() => null);
+  if (!ai?.ok) ai = (await geminiAnswers(rest, job, profile).catch(() => null)) || ai || { ok: false, error: 'Could not draft answers.' };
+  if (!ai.ok && !quick.length) return ai;
+  return { ok: true, answers: [...quick, ...(ai.answers || [])], error: ai.ok ? undefined : ai.error };
 }
 
 async function polishAnswer(question, draft, profile) {
@@ -195,6 +225,7 @@ Rules:
 - "How many years" questions: reply with just a number (decimals allowed), counting only relevant experience from the profile.
 - Yes/no questions: start with Yes or No, then at most one short supporting clause.
 - For radio/select/checkbox questions, the answer must be exactly one of the given options (for checkbox, options joined with "|").
+- "combobox" questions are dropdowns whose options are not listed: answer with the short value a person would pick (e.g. "Yes", "LinkedIn", "Bengaluru").
 - Text answers: under 190 characters, one or two sentences, answering exactly what was asked.
 
 Job: ${job?.title || ''} at ${job?.company || ''}
@@ -297,24 +328,10 @@ async function deepCheck(jobs) {
   }
   await chrome.storage.local.set({ deepCheck: { status: 'judging', done: list.length, total: list.length, results: [], at: Date.now() } });
 
-  const prompt = `You screen job postings for one candidate. Be strict and honest, like a careful career advisor.
-For each posting, read the FULL text: the real experience requirement is often in the description, not the header (e.g. a card says "0-1 years" but the description asks for "6+ years"). Check:
-- Experience: does the description's real requirement fit the candidate's experience? Count roughly 1.5-2 years of real work.
-- Pay: candidate's minimum is ${profile.minPay || '9'} LPA. If pay is shown and the top of the range is below that, it fails. If pay is hidden, say "pay not shown".
-- Location: candidate is in ${profile.city || 'Bengaluru'}; a different city only (no Bengaluru option) fails.
-- Hard requirements the candidate clearly lacks (e.g. engineering degree, specific licence, language they did not list, industry-only experience).
-- Fit with the candidate's target roles and real strengths.
-verdict: "good" (apply), "maybe" (stretch, explain), or "skip" (a clear dealbreaker).
-reason: one or two plain sentences naming the deciding facts. No filler.
-
-Candidate profile:
-${profileBlock(profile)}
-
-Postings (JSON): ${JSON.stringify(read.map(({ i, title, company, page }) => ({ i, title, company, page })))}
-
-Return JSON: {"results":[{"i":0,"verdict":"good|maybe|skip","score":0-100,"pay":"<pay or 'not shown'>","experience":"<real requirement>","reason":"..."}]}`;
-  const data = await gemini(prompt);
-  if (!data) throw new Error('Add your Gemini API key in "Your details" first.');
+  // The JobPilot server screens them (free key there), so no key is needed here.
+  const body = await callApi('screen-jobs', { profile, postings: read });
+  const data = body?.data;
+  if (!data) throw new Error('The AI could not check these jobs. Try again in a minute.');
   const results = (data.results || []).map((r) => ({ ...r, ...read.find((x) => x.i === r.i), page: undefined }))
     .sort((a, b) => ({ good: 0, maybe: 1, skip: 2 }[a.verdict] - { good: 0, maybe: 1, skip: 2 }[b.verdict]) || (b.score - a.score));
   await chrome.storage.local.set({ deepCheck: { status: 'done', done: list.length, total: list.length, results, at: Date.now() } });
@@ -322,11 +339,130 @@ Return JSON: {"results":[{"i":0,"verdict":"good|maybe|skip","score":0-100,"pay":
 }
 
 
+
+// --- Search like Claude did: the portals' own filters -------------------------
+//
+// Builds the same filtered searches a person would set by hand (role, city,
+// experience, pay band, posted in the last N days) on Naukri, LinkedIn and
+// Indeed, opens each in a background tab of your own Chrome, collects the job
+// cards, then hands the best ones to the deep check above.
+
+const NAUKRI_BANDS = [[0, 3], [3, 6], [6, 10], [10, 15], [15, 25], [25, 50]];
+const slug = (v) => String(v).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+function searchUrls(profile) {
+  const roles = String(profile.roles || '').split(',').map((r) => r.trim()).filter(Boolean).slice(0, 3);
+  const city = (profile.city || 'Bengaluru').trim();
+  const naukriCity = /bengaluru|bangalore/i.test(city) ? 'bangalore' : slug(city);
+  const years = Math.max(0, Math.round(Number(profile.expYears) || 1));
+  const days = [1, 3, 7, 15, 30].find((d) => d >= (Number(profile.postedDays) || 15)) || 30;
+  const minPay = Number(profile.minPay) || 0;
+  // Bands whose top is at or above your minimum pay.
+  const bands = NAUKRI_BANDS.filter(([, top]) => top >= minPay).map(([a, b]) => `ctcFilter=${a}to${b}`).join('&');
+  const linkedinLevel = years < 1 ? '1,2' : years < 3 ? '2,3' : '3,4';
+  return roles.flatMap((role) => [
+    `https://www.naukri.com/${slug(role)}-jobs-in-${naukriCity}?k=${encodeURIComponent(role)}&l=${naukriCity}&experience=${years}&jobAge=${days}${minPay ? '&' + bands : ''}`,
+    `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(role)}&location=${encodeURIComponent(city + ', India')}&f_TPR=r${days * 86400}&f_E=${encodeURIComponent(linkedinLevel)}&sortBy=DD`,
+    `https://in.indeed.com/jobs?q=${encodeURIComponent(role)}&l=${encodeURIComponent(city)}&fromage=${Math.min(days, 14)}`,
+  ]);
+}
+
+async function readSearchPage(url) {
+  const tab = await chrome.tabs.create({ url, active: false });
+  try {
+    for (let i = 0; i < 30; i++) {
+      if ((await chrome.tabs.get(tab.id)).status === 'complete') break;
+      await sleep(500);
+    }
+    await sleep(3000); // job cards render after load
+    const [res] = await withTimeout(chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: async () => {
+        // Scroll a little so lazy lists load more cards.
+        for (let i = 0; i < 3; i++) {
+          window.scrollBy(0, 1500);
+          document.querySelector('.jobs-search-results-list, .scaffold-layout__list > div')?.scrollBy(0, 1500);
+          await new Promise((r) => setTimeout(r, 700));
+        }
+        return window.__jobpilotList ? window.__jobpilotList() : [];
+      },
+    }), 15000);
+    return res?.result || [];
+  } finally {
+    chrome.tabs.remove(tab.id).catch(() => {});
+  }
+}
+
+async function searchJobs() {
+  const { profile = {}, queue = [] } = await chrome.storage.local.get(['profile', 'queue']);
+  if (!profile.roles) throw new Error('Add the roles you want under "Your details" first.');
+  const urls = searchUrls(profile);
+  const seen = new Set(queue.map((q) => `${q.title}|${q.company}`.toLowerCase()));
+  const found = [];
+  for (let i = 0; i < urls.length; i++) {
+    await chrome.storage.local.set({ deepCheck: { status: 'searching', done: i, total: urls.length, results: [], at: Date.now() } });
+    const jobs = await readSearchPage(urls[i]).catch(() => []);
+    for (const job of jobs) {
+      const key = `${job.title}|${job.company}`.toLowerCase();
+      if (seen.has(key)) continue; // already found, applied or skipped
+      seen.add(key);
+      found.push(job);
+    }
+  }
+  if (!found.length) throw new Error('No new jobs found. Check that you are signed in to Naukri, LinkedIn and Indeed, then try again.');
+  // Mix the portals so the deep check sees the top of each search, not only the first.
+  const byPortal = {};
+  found.forEach((j) => (byPortal[new URL(j.url).hostname] ||= []).push(j));
+  const mixed = [];
+  for (let i = 0; mixed.length < found.length; i++) Object.values(byPortal).forEach((list) => list[i] && mixed.push(list[i]));
+  return deepCheck(mixed);
+}
+
+
+// --- Composio: read-only Gmail check for replies to your applications ------------
+//
+// Free on Composio's Hobby plan (your own Gmail, up to 20,000 calls a month).
+// Only this one read-only tool is ever called; the key stays on this laptop.
+
+const COMPOSIO_TOOL = 'GMAIL_FETCH_EMAILS';
+
+async function checkReplies() {
+  const { composioKey = '', composioUser = '', queue = [] } = await chrome.storage.local.get(['composioKey', 'composioUser', 'queue']);
+  if (!composioKey) throw new Error('Add your Composio API key under "Your details" first.');
+  const response = await fetch(`https://backend.composio.dev/api/v3.1/tools/execute/${COMPOSIO_TOOL}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-key': composioKey },
+    body: JSON.stringify({
+      user_id: composioUser || 'default',
+      arguments: {
+        query: 'newer_than:21d -from:me (application OR interview OR shortlisted OR assessment OR "next steps" OR unfortunately OR regret OR "not moving forward" OR "your profile")',
+        max_results: 40,
+        verbose: false,
+      },
+    }),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok || body.successful === false) {
+    throw new Error(body?.error?.message || body?.error || body?.message || `Composio returned HTTP ${response.status}`);
+  }
+  const applied = queue.filter((q) => q.status === 'applied' && q.company);
+  const replies = (body.data?.messages || []).map((m) => {
+    const line = `${m.sender || ''} ${m.subject || ''} ${m.preview?.body || m.messageText || ''}`.toLowerCase();
+    const job = applied.find((q) => line.includes(q.company.toLowerCase().split(/[ ,(]/)[0]));
+    const kind = /unfortunately|regret|not (be )?moving forward|other candidates|not shortlisted|position (has been )?filled/.test(line) ? 'rejected'
+      : /interview|shortlist|assessment|assignment|next (round|steps)|schedule a (call|chat)/.test(line) ? 'interview' : 'update';
+    return { from: m.sender || '', subject: m.subject || '', at: m.messageTimestamp || '', kind, job: job ? { title: job.title, company: job.company } : null };
+  });
+  await chrome.storage.local.set({ replies: { at: Date.now(), list: replies } });
+  return { ok: true, replies };
+}
+
+
 // --- Autopilot -----------------------------------------------------------------
 //
 // JP collects the good jobs into a queue, opens them one by one, and fills every
 // application form it sees: your details, resume, screening questions and the
-// cover letter. It never presses Apply, Submit or Next: you do, which keeps the
+// cover letter. It never presses Apply or Submit (Next between steps only): you do, which keeps the
 // job sites from flagging the account as a bot. When a "thanks for applying"
 // message appears, JP marks the job applied and moves on.
 //
@@ -444,7 +580,9 @@ async function autofill(tabId, job) {
       letter = res.some((r) => r.result?.filled);
     }
   }
-  return { ok: true, filled, attached, answered, letter, needs, left: todo.length - answered };
+  const missingRes = await inFrames(tabId, () => (window.__jobpilotMissing ? window.__jobpilotMissing() : []));
+  const missing = missingRes.flatMap((r) => r.result || []);
+  return { ok: true, filled, attached, answered, letter, needs, missing, left: todo.length - answered };
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -456,6 +594,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === 'QUEUE_ADD') return reply(queueAdd(message.jobs || []).then((added) => ({ ok: true, added })));
   if (message?.type === 'QUEUE_NEXT') return reply(queueNext(message.tabId ?? _sender.tab?.id));
   if (message?.type === 'QUEUE_MARK') return reply(queueMark(message.status, message.job));
+  if (message?.type === 'SEARCH_JOBS') {
+    searchJobs().catch((error) =>
+      chrome.storage.local.set({ deepCheck: { status: 'error', error: error?.message || String(error), results: [] } })
+    );
+    sendResponse({ ok: true, started: true });
+    return true;
+  }
+  if (message?.type === 'CHECK_REPLIES') return reply(checkReplies());
   if (message?.type === 'QUEUE_STATE') return reply(getQueue().then((q) => ({ ok: true, ...q })));
   if (message?.type === 'FIT_CHECK') {
     (async () => {
