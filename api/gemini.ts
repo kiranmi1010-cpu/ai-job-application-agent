@@ -1,8 +1,8 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { guardPosting, fencePosting } from './_lib/postingGuard';
-import { lintWriting, autoFix } from './_lib/writingLint';
-import { SLOP_WORDS } from './_lib/slopList';
+import { guardPosting, fencePosting } from './_lib/postingGuard.js';
+import { lintWriting, autoFix } from './_lib/writingLint.js';
+import { SLOP_WORDS } from './_lib/slopList.js';
 
 // Initialize Gemini client
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
